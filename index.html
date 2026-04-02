@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Nexis Pay 店舗</title>
+
+<script src="https://cdn.ably.com/lib/ably.min-1.js"></script>
+<script src="https://unpkg.com/html5-qrcode"></script>
+
+<style>
+body{background:#020617;color:#22c55e;text-align:center;font-family:sans-serif}
+.box{border:1px solid #22c55e;margin:15px auto;padding:15px;width:320px;border-radius:10px}
+button{padding:10px;background:#22c55e;border:none;border-radius:5px}
+input{padding:8px;margin:5px;border-radius:5px;border:none}
+#reader{width:250px;margin:auto}
+.full{
+ position:fixed;top:0;left:0;width:100%;height:100%;
+ background:#020617;display:flex;flex-direction:column;
+ justify-content:center;align-items:center;font-size:20px;
+}
+</style>
+</head>
+<body>
+
+<h2>🏪 Nexis Pay 店舗</h2>
+
+<!-- 初期設定 -->
+<div class="box" id="setup">
+<h3>初期設定</h3>
+
+<p>受取アカウントをQRで読み取る</p>
+<div id="setupReader"></div>
+<p id="targetText"></p>
+
+<input id="shopName" placeholder="店舗名">
+<br>
+<button onclick="saveSetup()">保存</button>
+</div>
+
+<!-- メイン -->
+<div id="main" style="display:none">
+
+<div class="box">
+<h3 id="shopTitle"></h3>
+
+<input id="amount" placeholder="金額">
+<br>
+<button onclick="startPayment()">支払い受付</button>
+</div>
+
+<div class="box">
+<h3>履歴</h3>
+<div id="history"></div>
+</div>
+
+<button onclick="resetShop()">連携解除</button>
+
+</div>
+
+<!-- お客様向け画面 -->
+<div id="customerScreen" class="full" style="display:none">
+<h2>Nexis Pay</h2>
+<p>QRをかざしてください</p>
+
+<div id="reader"></div>
+
+<div id="confirm" style="display:none">
+<p id="confirmText"></p>
+<p>お客様の操作を待っています...</p>
+</div>
+
+</div>
+
+<script>
+/* ===== Ably ===== */
+const ably = new Ably.Realtime("YOUR_KEY");
+const channel = ably.channels.get("nexis-pay");
+
+/* ===== 状態 ===== */
+let shop = JSON.parse(localStorage.getItem("shop"));
+let targetId = null;
+let historyData = JSON.parse(localStorage.getItem("shop_history")) || [];
+let pending = null;
+
+/* ===== 初期処理 ===== */
+if(shop){
+ setup.style.display="none";
+ startMain();
+}else{
+ startSetupScanner();
+}
+
+/* ===== 初期設定QR ===== */
+function startSetupScanner(){
+ const scanner = new Html5Qrcode("setupReader");
+
+ scanner.start(
+  { facingMode:"environment" },
+  { fps:10, qrbox:200 },
+  (text)=>{
+   targetId = text;
+   targetText.innerText = "連携ID: " + text;
+  }
+ );
+}
+
+/* ===== 保存 ===== */
+function saveSetup(){
+ const name = shopName.value;
+ if(!targetId || !name) return alert("未入力");
+
+ shop = { to: targetId, name: name };
+ localStorage.setItem("shop", JSON.stringify(shop));
+ location.reload();
+}
+
+/* ===== メイン ===== */
+function startMain(){
+ main.style.display="block";
+ shopTitle.innerText = shop.name;
+ renderHistory();
+}
+
+/* ===== 支払い受付 ===== */
+function startPayment(){
+ const amount = parseInt(document.getElementById("amount").value);
+ if(!amount) return alert("金額");
+
+ customerScreen.style.display="flex";
+
+ const scanner = new Html5Qrcode("reader");
+
+ scanner.start(
+  { facingMode:"environment" },
+  { fps:10, qrbox:200 },
+  (text)=>{
+   pending = {
+    user: text,
+    amount: amount,
+    id: crypto.randomUUID()
+   };
+
+   confirm.style.display="block";
+   confirmText.innerText =
+    `${text} に ${amount}pt`;
+
+   // ユーザーへ通知
+   channel.publish("request", {
+    type:"request",
+    to: text,
+    from: shop.to,
+    amount: amount,
+    shop: shop.name,
+    id: pending.id
+   });
+
+   scanner.stop();
+  }
+ );
+}
+
+/* ===== 完了受信 ===== */
+channel.subscribe("complete", (msg)=>{
+ const tx = msg.data;
+
+ if(tx.id === pending?.id){
+  historyData.push({
+   from: tx.from,
+   amount: tx.amount
+  });
+
+  localStorage.setItem("shop_history", JSON.stringify(historyData));
+  renderHistory();
+
+  alert("決済完了 ✔");
+
+  customerScreen.style.display="none";
+  confirm.style.display="none";
+  pending = null;
+ }
+});
+
+/* ===== 履歴 ===== */
+function renderHistory(){
+ history.innerHTML = historyData.slice().reverse().map(h=>
+  `<p>${h.from} → ${h.amount}pt</p>`
+ ).join("");
+}
+
+/* ===== リセット ===== */
+function resetShop(){
+ localStorage.removeItem("shop");
+ location.reload();
+}
+</script>
+
+</body>
+</html>
